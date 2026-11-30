@@ -8,6 +8,9 @@ import { httpAction, ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { LOGIN_PAGE, SUCCESS_PAGE } from "../src/pages";
 import TOOLS from "../src/tools.json";
+import { ThingsClient } from "../src/things";
+import { runOperation, needsBootstrap, OperationResult, thingsEndpoint } from "./engine";
+import type { AccountView } from "./db";
 
 const SERVER_INFO = { name: "Things Cloud MCP", version: "2.0.0-convex" };
 const INSTRUCTIONS =
@@ -19,6 +22,9 @@ const INSTRUCTIONS =
   "All changes sync to Things 3 apps (Mac, iPhone, iPad) in real-time via Things Cloud.";
 const PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const TOOL_NAMES = new Set((TOOLS as any[]).map((t) => t.name));
+// Tools annotated readOnlyHint run lock-free and in parallel (see engine.ts).
+const READ_ONLY = new Set((TOOLS as any[]).filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name));
+const INLINE_LEASE_MS = 3 * 60_000;
 
 const SCOPE = "things:manage";
 const ACCESS_TTL = 3600;
@@ -232,7 +238,11 @@ async function authorize(ctx: ActionCtx, req: Request, url: URL): Promise<Respon
   const email = form.get("email") ?? "";
   const password = form.get("password") ?? "";
   if (!email || !password) return loginPage(client.client_name, "Email and password are required.", query);
-  if (!(await ctx.runAction(internal.account.verify, { email, password }))) return loginPage(client.client_name, "Invalid Things Cloud credentials.", query);
+  try {
+    await new ThingsClient(email, password, thingsEndpoint()).verify();
+  } catch {
+    return loginPage(client.client_name, "Invalid Things Cloud credentials.", query);
+  }
   const code = randomToken(32);
   await ctx.runMutation(internal.db.insertAuthCode, { code, clientId: clientID, redirectUri: redirectURI, email, password: await encryptPassword(password), codeChallenge: challenge, expiresAt: nowSec() + CODE_TTL });
   const location = redirectURI + (redirectURI.includes("?") ? "&" : "?") + "code=" + encodeURIComponent(code) + "&state=" + encodeURIComponent(state);
@@ -287,22 +297,37 @@ function unauthorized(base: string, error?: string): Response {
   return new Response(null, { status: 401, headers: { "WWW-Authenticate": challenge } });
 }
 
-async function credentialsFor(ctx: ActionCtx, header: string): Promise<{ email: string; password: string } | string> {
+interface Credential {
+  email: string;
+  password: string;
+  account: AccountView | null; // loaded only for tool calls
+}
+
+// Authenticates the request. For a tool call the same query also returns the
+// account state (and, for read-only tools, the snapshot): one round trip.
+async function credentialsFor(ctx: ActionCtx, header: string, tool: { readOnly: boolean } | null): Promise<Credential | string> {
+  const accountArgs = (email: string) => (tool ? { accountEmail: email.trim().toLowerCase(), withSnapshot: tool.readOnly } : {});
   if (header.startsWith("Basic ")) {
+    let email: string, password: string;
     try {
       const decoded = new TextDecoder().decode(Uint8Array.from(atob(header.slice(6).trim()), (c) => c.charCodeAt(0)));
       const i = decoded.indexOf(":");
-      if (i >= 0) return { email: decoded.slice(0, i), password: decoded.slice(i + 1) };
-    } catch {}
-    return "malformed basic credentials";
+      if (i < 0) return "malformed basic credentials";
+      email = decoded.slice(0, i);
+      password = decoded.slice(i + 1);
+    } catch {
+      return "malformed basic credentials";
+    }
+    const account = tool ? (await ctx.runQuery(internal.db.load, accountArgs(email))).account : null;
+    return { email, password, account };
   }
   if (header.startsWith("Bearer ")) {
     const claims = await parseJWT(header.slice(7).trim());
     if (!claims || typeof claims.sub !== "string" || !claims.sub) return "invalid or expired token";
-    const stored = await ctx.runQuery(internal.db.getCredential, { email: claims.sub });
-    if (!stored) return "no credentials found for user";
+    const { credential, account } = await ctx.runQuery(internal.db.load, { credentialEmail: claims.sub, ...accountArgs(claims.sub) });
+    if (!credential) return "no credentials found for user";
     try {
-      return { email: claims.sub, password: await decryptPassword(stored) };
+      return { email: claims.sub, password: await decryptPassword(credential), account };
     } catch {
       return "stored credential is unreadable";
     }
@@ -315,7 +340,8 @@ const rpcError = (id: any, code: number, message: string) => ({ jsonrpc: "2.0", 
 
 function toolResult(r: { data?: any; error?: string }) {
   if (r.error !== undefined) return { content: [{ type: "text", text: r.error }], isError: true };
-  return { content: [{ type: "text", text: JSON.stringify(r.data, null, 2) }], structuredContent: { data: r.data } };
+  // Compact JSON: the same data as structuredContent, without indentation tokens.
+  return { content: [{ type: "text", text: JSON.stringify(r.data) }], structuredContent: { data: r.data } };
 }
 
 const maskEmail = (email: string) => {
@@ -323,10 +349,19 @@ const maskEmail = (email: string) => {
   return i <= 0 ? "***" : email[0] + "***@" + email.slice(i + 1);
 };
 
-async function callTool(ctx: ActionCtx, base: string, cred: { email: string; password: string }, name: string, args: Record<string, any>) {
+async function callTool(ctx: ActionCtx, base: string, cred: Credential, name: string, args: Record<string, any>, started: number) {
   try {
     const op = name === "things_diagnose" ? "diagnose" : "tool";
-    const r: { data?: any; error?: string } = JSON.parse(await ctx.runAction(internal.account.run, { email: cred.email, password: cred.password, op, name, argsJson: JSON.stringify(args) }));
+    const readOnly = READ_ONLY.has(name);
+    let r: OperationResult;
+    if (needsBootstrap(cred.account)) {
+      // First full download: Node runtime for the extra memory.
+      r = JSON.parse(await ctx.runAction(internal.account.bootstrap, { email: cred.email, password: cred.password, op, name, argsJson: JSON.stringify(args) }));
+    } else {
+      r = await runOperation(ctx, { email: cred.email, password: cred.password, op, name, args, readOnly, preloaded: readOnly ? cred.account : null, leaseMs: INLINE_LEASE_MS });
+    }
+    const boot = needsBootstrap(cred.account) ? " bootstrap" : "";
+    console.log(`perf ${name} mode=${r.perf.mode}${boot} synced=${r.perf.synced} persisted=${r.perf.persisted} waited=${r.perf.waitedMs}ms total=${Date.now() - started}ms`);
     if (op === "diagnose" && r.error === undefined) {
       const id = crypto.randomUUID();
       try {
@@ -343,17 +378,20 @@ async function callTool(ctx: ActionCtx, base: string, cred: { email: string; pas
 
 async function mcp(ctx: ActionCtx, req: Request, base: string): Promise<Response> {
   if (req.method !== "POST") return methodNotAllowed();
+  const started = Date.now();
   const header = req.headers.get("Authorization") ?? "";
   if (!header) return unauthorized(base);
-  const cred = await credentialsFor(ctx, header);
-  if (typeof cred === "string") return unauthorized(base, cred);
-
   let msg: any;
+  let parseError = false;
   try {
     msg = await req.json();
   } catch {
-    return json(400, rpcError(null, -32700, "Parse error"));
+    parseError = true;
   }
+  const toolName = !parseError && msg?.method === "tools/call" && msg?.id != null && TOOL_NAMES.has(msg?.params?.name) ? (msg.params.name as string) : null;
+  const cred = await credentialsFor(ctx, header, toolName ? { readOnly: READ_ONLY.has(toolName) } : null);
+  if (typeof cred === "string") return unauthorized(base, cred);
+  if (parseError) return json(400, rpcError(null, -32700, "Parse error"));
   if (!msg || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
     return json(400, rpcError(msg?.id ?? null, -32600, "Invalid Request"));
   }
@@ -374,7 +412,7 @@ async function mcp(ctx: ActionCtx, req: Request, base: string): Promise<Response
       const name = params.name;
       if (typeof name !== "string" || !TOOL_NAMES.has(name)) return json(200, rpcError(id, -32602, `tool '${name}' not found: tool not found`));
       const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
-      return json(200, rpcResult(id, await callTool(ctx, base, cred, name, args)));
+      return json(200, rpcResult(id, await callTool(ctx, base, cred, name, args, started)));
     }
     default:
       return json(200, rpcError(id, -32601, "Method not found"));

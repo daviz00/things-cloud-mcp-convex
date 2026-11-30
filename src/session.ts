@@ -203,10 +203,19 @@ export class Session {
       throw new Error(`validate commit payload: ${e?.message ?? e}`);
     }
     for (let attempt = 0; ; attempt++) {
-      try {
-        await this.syncOrRecover();
-      } catch (e: any) {
-        throw new Error(`pre-write sync: ${e?.message ?? e}`);
+      // Convex port: skip the pre-write sync on the first attempt when this
+      // session synced within the debounce window (callTool just did). The
+      // commit carries our cursor as its ancestor, so if another device
+      // committed in between, Things Cloud answers 409 OutdatedAncestor and the
+      // retry below syncs and resends.
+      const fresh = attempt === 0 && Date.now() - this.lastSyncAt < SYNC_DEBOUNCE_MS && !(this.lastWriteAt > this.lastSyncAt);
+      if (!fresh) {
+        try {
+          await this.syncOrRecover();
+          this.lastSyncAt = Date.now();
+        } catch (e: any) {
+          throw new Error(`pre-write sync: ${e?.message ?? e}`);
+        }
       }
       const cur: Cursor = { ...this.meta!.cursor };
       try {

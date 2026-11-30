@@ -10,6 +10,7 @@
 
 import type * as account from "../account.js";
 import type * as db from "../db.js";
+import type * as engine from "../engine.js";
 import type * as http from "../http.js";
 
 import type {
@@ -21,6 +22,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   account: typeof account;
   db: typeof db;
+  engine: typeof engine;
   http: typeof http;
 }>;
 

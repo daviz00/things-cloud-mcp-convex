@@ -54,18 +54,29 @@ export default defineSchema({
     .index("by_created", ["createdAt"]),
 
   // One row per Things account (lowercased email): replaces the Durable Object.
-  // `lockHolder`/`lockUntil` serialize every operation on the account; `version`
-  // is a compare-and-swap guard on the persisted snapshot; `blob` is the task
-  // graph (JSON) in file storage and `metaJson` the history cursor + credential digest.
+  // `lockHolder`/`lockUntil` serialize writes on the account; `version` is a
+  // compare-and-swap guard on the persisted state; `metaJson` is the history
+  // cursor + credential digest; the task graph lives in `snapshotChunks` under
+  // `snapshotId` (or, for accounts persisted before chunking, in `blob`).
   accounts: defineTable({
     email: v.string(),
     lockHolder: v.optional(v.string()),
     lockUntil: v.number(),
     version: v.number(),
-    blob: v.optional(v.id("_storage")),
     metaJson: v.optional(v.string()),
-    // When the graph was last synced with Things Cloud (ms). Lets a fresh
-    // Session skip the network round trip inside the upstream 2 s debounce.
+    snapshotId: v.optional(v.string()),
+    blob: v.optional(v.id("_storage")), // legacy snapshot location
+    // When the graph was last confirmed in sync with Things Cloud (ms). Lets a
+    // fresh Session keep the upstream 2 s sync debounce across calls.
     syncedAt: v.optional(v.number()),
   }).index("by_email", ["email"]),
+
+  // The task-graph snapshot (JSON) split into rows well under the 1 MiB document
+  // limit. Reading these is ~10 ms; file storage writes took 200-400 ms.
+  snapshotChunks: defineTable({
+    email: v.string(),
+    snapshotId: v.string(),
+    index: v.number(),
+    data: v.string(),
+  }).index("by_snapshot", ["email", "snapshotId", "index"]),
 });
