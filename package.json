@@ -5,14 +5,18 @@
   "scripts": {
     "dev": "convex dev",
     "deploy": "convex deploy",
-    "check": "tsc --noEmit -p convex && esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=.test --log-level=warning && node --test .test/*.js"
+    "check": "tsc --noEmit -p convex && esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=.test --log-level=warning && node --test .test/*.js && vitest run",
+    "test:engine": "vitest run"
   },
   "dependencies": {
     "convex": "^1.51.0"
   },
   "devDependencies": {
+    "@edge-runtime/vm": "^5.0.0",
     "@types/node": "^22.0.0",
+    "convex-test": "^0.0.75",
     "esbuild": "^0.28.2",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
   }
 }

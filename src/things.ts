@@ -154,17 +154,34 @@ export interface Cursor {
   latestSchemaVersion: number;
 }
 
-// One client per account. Requests are spaced at least a second apart, as the
-// Go SDK's rate limiter did, so a burst of tool calls cannot trip Things
-// Cloud's abuse prevention.
+// Requests are rate limited to one a second on average, as the Go SDK's
+// limiter did, so a burst of tool calls cannot trip Things Cloud's abuse
+// prevention. Convex port: a token bucket allows a burst of RATE_BURST so one
+// operation's sync + commit do not wait a second between them (the client
+// lives for one call here, not for the account's lifetime).
+const RATE_BURST = 2;
+
 export class ThingsClient {
-  private nextAt = 0;
+  private tokens = RATE_BURST;
+  private refilledAt = Date.now();
   constructor(public email: string, private password: string, public endpoint = API_ENDPOINT) {}
 
+  private async takeToken(): Promise<void> {
+    const refill = () => {
+      const now = Date.now();
+      this.tokens = Math.min(RATE_BURST, this.tokens + (now - this.refilledAt) / 1000);
+      this.refilledAt = now;
+    };
+    refill();
+    if (this.tokens < 1) {
+      await new Promise((r) => setTimeout(r, Math.ceil((1 - this.tokens) * 1000)));
+      refill();
+    }
+    this.tokens -= 1;
+  }
+
   private async request(method: string, path: string, opts: { query?: Record<string, string>; headers?: Record<string, string>; body?: string } = {}): Promise<Response> {
-    const wait = this.nextAt - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    this.nextAt = Date.now() + 1000;
+    await this.takeToken();
     const url = new URL(this.endpoint + path);
     for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
     const headers: Record<string, string> = {
@@ -187,7 +204,8 @@ export class ThingsClient {
       const delay = Number.isFinite(after) && after > 0 ? Math.min(after, 10) * 1000 : 2000 * 2 ** attempt;
       await resp.body?.cancel();
       await new Promise((r) => setTimeout(r, delay));
-      this.nextAt = Date.now() + 1000;
+      this.tokens = 0;
+      this.refilledAt = Date.now();
     }
   }
 
