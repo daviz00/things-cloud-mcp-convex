@@ -103,36 +103,49 @@ export const acquire = internalMutation({
     const now = Date.now();
     let acc = await ctx.db.query("accounts").withIndex("by_email", (q) => q.eq("email", email)).unique();
     if (!acc) {
-      const id = await ctx.db.insert("accounts", { email, lockHolder: holder, lockUntil: now + leaseMs, version: 0 });
-      return { ok: true as const, version: 0, blob: null, metaJson: null, accountId: id };
+      await ctx.db.insert("accounts", { email, lockHolder: holder, lockUntil: now + leaseMs, version: 0 });
+      return { ok: true as const, version: 0, blob: null, metaJson: null, syncedAt: 0 };
     }
     if (acc.lockHolder && acc.lockHolder !== holder && acc.lockUntil > now) return { ok: false as const };
     await ctx.db.patch(acc._id, { lockHolder: holder, lockUntil: now + leaseMs });
-    return { ok: true as const, version: acc.version, blob: acc.blob ?? null, metaJson: acc.metaJson ?? null, accountId: acc._id };
+    return { ok: true as const, version: acc.version, blob: acc.blob ?? null, metaJson: acc.metaJson ?? null, syncedAt: acc.syncedAt ?? 0 };
   },
 });
 
-// Persists a new snapshot only if this holder still owns the lock and nobody
-// advanced the version meanwhile; otherwise the new blob is discarded.
-export const commitSnapshot = internalMutation({
-  args: { email: v.string(), holder: v.string(), version: v.number(), blob: v.id("_storage"), metaJson: v.string() },
-  handler: async (ctx, { email, holder, version, blob, metaJson }) => {
+// Ends an operation in one round trip: optionally persists a new snapshot
+// (a new blob and/or meta), records the last sync time and releases the lock.
+// The persist is a compare-and-swap: it applies only if this holder still owns
+// the lock and nobody advanced the version meanwhile; otherwise a new blob is
+// discarded and `committed` is false. Returns the resulting version.
+export const finish = internalMutation({
+  args: {
+    email: v.string(),
+    holder: v.string(),
+    version: v.number(),
+    commit: v.optional(v.object({ blob: v.optional(v.id("_storage")), metaJson: v.string() })),
+    syncedAt: v.optional(v.number()),
+  },
+  handler: async (ctx, { email, holder, version, commit, syncedAt }) => {
     const acc = await ctx.db.query("accounts").withIndex("by_email", (q) => q.eq("email", email)).unique();
-    if (!acc || acc.lockHolder !== holder || acc.version !== version) {
-      await ctx.storage.delete(blob);
-      return false;
+    const owns = !!acc && acc.lockHolder === holder;
+    if (!acc || !owns || acc.version !== version) {
+      if (commit?.blob) await ctx.storage.delete(commit.blob);
+      if (acc && owns) await ctx.db.patch(acc._id, { lockHolder: undefined, lockUntil: 0 });
+      return { committed: false, version: acc?.version ?? -1 };
     }
-    const old = acc.blob;
-    await ctx.db.patch(acc._id, { blob, metaJson, version: version + 1 });
-    if (old) await ctx.storage.delete(old);
-    return true;
-  },
-});
-
-export const release = internalMutation({
-  args: { email: v.string(), holder: v.string() },
-  handler: async (ctx, { email, holder }) => {
-    const acc = await ctx.db.query("accounts").withIndex("by_email", (q) => q.eq("email", email)).unique();
-    if (acc && acc.lockHolder === holder) await ctx.db.patch(acc._id, { lockHolder: undefined, lockUntil: 0 });
+    const patch: Record<string, any> = { lockHolder: undefined, lockUntil: 0 };
+    if (syncedAt !== undefined && syncedAt > (acc.syncedAt ?? 0)) patch.syncedAt = syncedAt;
+    let newVersion = version;
+    if (commit) {
+      newVersion = version + 1;
+      patch.version = newVersion;
+      patch.metaJson = commit.metaJson;
+      if (commit.blob) {
+        patch.blob = commit.blob;
+        if (acc.blob) await ctx.storage.delete(acc.blob);
+      }
+    }
+    await ctx.db.patch(acc._id, patch);
+    return { committed: !!commit, version: newVersion };
   },
 });
