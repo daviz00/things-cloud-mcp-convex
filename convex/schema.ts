@@ -64,5 +64,8 @@ export default defineSchema({
     version: v.number(),
     blob: v.optional(v.id("_storage")),
     metaJson: v.optional(v.string()),
+    // When the graph was last synced with Things Cloud (ms). Lets a fresh
+    // Session skip the network round trip inside the upstream 2 s debounce.
+    syncedAt: v.optional(v.number()),
   }).index("by_email", ["email"]),
 });
