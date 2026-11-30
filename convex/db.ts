@@ -1,0 +1,138 @@
+// Internal queries and mutations: OAuth state and the per-account lock.
+
+import { internalMutation, internalQuery } from "./_generated/server";
+import { v } from "convex/values";
+
+// ---------------------------------------------------------------------------
+// OAuth clients, codes, tokens, credentials, diagnoses
+// ---------------------------------------------------------------------------
+
+export const getClient = internalQuery({
+  args: { clientId: v.string() },
+  handler: async (ctx, { clientId }) => {
+    const c = await ctx.db.query("clients").withIndex("by_client_id", (q) => q.eq("clientId", clientId)).unique();
+    return c ? { client_id: c.clientId, client_name: c.clientName, redirect_uris: c.redirectUris } : null;
+  },
+});
+
+export const insertClient = internalMutation({
+  args: { clientId: v.string(), clientName: v.string(), redirectUris: v.array(v.string()), grantTypes: v.array(v.string()), responseTypes: v.array(v.string()), createdAt: v.number() },
+  handler: async (ctx, args) => {
+    await ctx.db.insert("clients", args);
+  },
+});
+
+export const insertAuthCode = internalMutation({
+  args: { code: v.string(), clientId: v.string(), redirectUri: v.string(), email: v.string(), password: v.string(), codeChallenge: v.string(), expiresAt: v.number() },
+  handler: async (ctx, args) => {
+    await ctx.db.insert("authCodes", { ...args, used: false });
+  },
+});
+
+export const getAuthCode = internalQuery({
+  args: { code: v.string() },
+  handler: async (ctx, { code }) => ctx.db.query("authCodes").withIndex("by_code", (q) => q.eq("code", code)).unique(),
+});
+
+// Atomically claims the code and stores the credential + new refresh token.
+export const redeemAuthCode = internalMutation({
+  args: { code: v.string(), refreshKey: v.string(), refreshExpiresAt: v.number(), now: v.number() },
+  handler: async (ctx, { code, refreshKey, refreshExpiresAt, now }) => {
+    const ac = await ctx.db.query("authCodes").withIndex("by_code", (q) => q.eq("code", code)).unique();
+    if (!ac || ac.used) return false;
+    await ctx.db.patch(ac._id, { used: true });
+    await upsertCredential(ctx, ac.email, ac.password);
+    await ctx.db.insert("refreshTokens", { token: refreshKey, email: ac.email, password: ac.password, clientId: ac.clientId, expiresAt: refreshExpiresAt });
+    for (const old of await ctx.db.query("authCodes").withIndex("by_expires", (q) => q.lt("expiresAt", now - 86400)).take(100)) await ctx.db.delete(old._id);
+    for (const old of await ctx.db.query("refreshTokens").withIndex("by_expires", (q) => q.lt("expiresAt", now)).take(100)) await ctx.db.delete(old._id);
+    return true;
+  },
+});
+
+// One-time refresh token rotation: deleting the old row claims it.
+export const rotateRefreshToken = internalMutation({
+  args: { oldKey: v.string(), newKey: v.string(), now: v.number(), refreshExpiresAt: v.number() },
+  handler: async (ctx, { oldKey, newKey, now, refreshExpiresAt }) => {
+    const rt = await ctx.db.query("refreshTokens").withIndex("by_token", (q) => q.eq("token", oldKey)).unique();
+    if (!rt) return { error: "unknown refresh token" };
+    await ctx.db.delete(rt._id);
+    if (now > rt.expiresAt) return { error: "refresh token expired" };
+    await upsertCredential(ctx, rt.email, rt.password);
+    await ctx.db.insert("refreshTokens", { token: newKey, email: rt.email, password: rt.password, clientId: rt.clientId, expiresAt: refreshExpiresAt });
+    return { email: rt.email };
+  },
+});
+
+async function upsertCredential(ctx: any, email: string, password: string) {
+  const existing = await ctx.db.query("credentials").withIndex("by_email", (q: any) => q.eq("email", email)).unique();
+  if (existing) await ctx.db.patch(existing._id, { password });
+  else await ctx.db.insert("credentials", { email, password });
+}
+
+export const getCredential = internalQuery({
+  args: { email: v.string() },
+  handler: async (ctx, { email }) => {
+    const c = await ctx.db.query("credentials").withIndex("by_email", (q) => q.eq("email", email)).unique();
+    return c?.password ?? null;
+  },
+});
+
+export const insertDiagnosis = internalMutation({
+  args: { token: v.string(), reportJson: v.string(), email: v.string(), now: v.number(), ttl: v.number() },
+  handler: async (ctx, { token, reportJson, email, now, ttl }) => {
+    await ctx.db.insert("diagnoses", { token, reportJson, email, createdAt: now });
+    for (const old of await ctx.db.query("diagnoses").withIndex("by_created", (q) => q.lt("createdAt", now - ttl)).take(100)) await ctx.db.delete(old._id);
+  },
+});
+
+export const getDiagnosis = internalQuery({
+  args: { token: v.string(), since: v.number() },
+  handler: async (ctx, { token, since }) => {
+    const d = await ctx.db.query("diagnoses").withIndex("by_token", (q) => q.eq("token", token)).unique();
+    return d && d.createdAt >= since ? d.reportJson : null;
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Per-account lock and snapshot (replaces the Durable Object)
+// ---------------------------------------------------------------------------
+
+export const acquire = internalMutation({
+  args: { email: v.string(), holder: v.string(), leaseMs: v.number() },
+  handler: async (ctx, { email, holder, leaseMs }) => {
+    const now = Date.now();
+    let acc = await ctx.db.query("accounts").withIndex("by_email", (q) => q.eq("email", email)).unique();
+    if (!acc) {
+      const id = await ctx.db.insert("accounts", { email, lockHolder: holder, lockUntil: now + leaseMs, version: 0 });
+      return { ok: true as const, version: 0, blob: null, metaJson: null, accountId: id };
+    }
+    if (acc.lockHolder && acc.lockHolder !== holder && acc.lockUntil > now) return { ok: false as const };
+    await ctx.db.patch(acc._id, { lockHolder: holder, lockUntil: now + leaseMs });
+    return { ok: true as const, version: acc.version, blob: acc.blob ?? null, metaJson: acc.metaJson ?? null, accountId: acc._id };
+  },
+});
+
+// Persists a new snapshot only if this holder still owns the lock and nobody
+// advanced the version meanwhile; otherwise the new blob is discarded.
+export const commitSnapshot = internalMutation({
+  args: { email: v.string(), holder: v.string(), version: v.number(), blob: v.id("_storage"), metaJson: v.string() },
+  handler: async (ctx, { email, holder, version, blob, metaJson }) => {
+    const acc = await ctx.db.query("accounts").withIndex("by_email", (q) => q.eq("email", email)).unique();
+    if (!acc || acc.lockHolder !== holder || acc.version !== version) {
+      await ctx.storage.delete(blob);
+      return false;
+    }
+    const old = acc.blob;
+    await ctx.db.patch(acc._id, { blob, metaJson, version: version + 1 });
+    if (old) await ctx.storage.delete(old);
+    return true;
+  },
+});
+
+export const release = internalMutation({
+  args: { email: v.string(), holder: v.string() },
+  handler: async (ctx, { email, holder }) => {
+    const acc = await ctx.db.query("accounts").withIndex("by_email", (q) => q.eq("email", email)).unique();
+    if (acc && acc.lockHolder === holder) await ctx.db.patch(acc._id, { lockHolder: undefined, lockUntil: 0 });
+  },
+});
