@@ -5,6 +5,7 @@ use crate::account::Accounts;
 use crate::crypto::{Keys, b64url, constant_time_eq, random_token, sha256, sha256_hex};
 use crate::http::{html, json_response, method_not_allowed};
 use crate::store::{ABSENT, Store};
+use crate::things::Error;
 use crate::util::now_sec;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
@@ -309,7 +310,8 @@ impl OAuth {
         }
         match accounts.client(email, password).verify().await {
             Ok(_) => {}
-            Err(crate::things::Error::Unauthorized) => return page(&client.client_name, "Invalid Things Cloud credentials."),
+            // 404 is an email Things Cloud does not know.
+            Err(Error::Unauthorized | Error::Api { status: 404, .. }) => return page(&client.client_name, "Invalid Things Cloud credentials."),
             Err(_) => return page(&client.client_name, "Things Cloud could not be reached. Try again."),
         }
         let code = random_token::<32>();

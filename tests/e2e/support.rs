@@ -122,6 +122,10 @@ async fn things(State(cloud): State<Arc<Mutex<Cloud>>>, req: Request) -> Respons
             return ok(json!([c.history]));
         }
         c.verified += 1;
+        // Things Cloud answers 404, not 401, for an email it does not know.
+        if path.contains("unknown") {
+            return reply(404, "{}");
+        }
         return match auth.as_str() {
             "Password pw" | "Password new-pw" => ok(json!({ "status": "SYAccountStatusActive", "history-key": c.history, "email": EMAIL })),
             _ => reply(401, "{}"),

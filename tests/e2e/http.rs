@@ -165,6 +165,8 @@ async fn refused_sign_ins() {
     let path = authorize_path(&client);
     let r = post(&s, &path, form(&[("email", EMAIL), ("password", "nope")])).await;
     assert!(r.text.contains("Invalid Things Cloud credentials."));
+    let r = post(&s, &path, form(&[("email", "unknown@example.com"), ("password", "pw")])).await;
+    assert!(r.text.contains("Invalid Things Cloud credentials."));
     assert!(post(&s, &path, form(&[("email", EMAIL)])).await.text.contains("Email and password are required."));
     let evil = path.replace("client.example", "evil.example");
     assert!(get(&s, &evil).await.text.contains("Invalid redirect_uri."));
@@ -174,7 +176,7 @@ async fn refused_sign_ins() {
     assert!(get(&s, &format!("{path}&resource=https%3A%2F%2Fother.example%2Fmcp")).await.text.contains("Unknown resource."));
     assert!(!get(&s, &format!("{path}&resource={}%2Fmcp", s.url)).await.text.contains("auth-error\">"));
     assert!(gcs.names("codes/").is_empty());
-    assert_eq!(things.lock().verified, 1);
+    assert_eq!(things.lock().verified, 2);
 
     for uri in ["javascript:alert(1)", "data:text/html,x", "not a uri"] {
         assert_eq!(post(&s, "/register", json!({ "redirect_uris": [uri] }).to_string()).await.status, 400, "{uri}");
