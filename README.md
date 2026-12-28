@@ -1,59 +1,52 @@
-# Things Cloud MCP — Convex edition
+# Things Cloud MCP
 
 A self-hostable MCP server that lets AI assistants (Claude, ChatGPT, or any MCP client) read and manage your **Things 3** to-dos through **Things Cloud**. No Mac needs to be running.
 
-This is a port of [wbopan/things-cloud-mcp](https://github.com/wbopan/things-cloud-mcp) (MIT) from Cloudflare Workers to [Convex](https://convex.dev). The Things Cloud client, sync engine and all 23 tools in `src/` come from upstream; the hosting layer was rewritten, and `src/` has two small, commented performance changes (see below).
+It is one small Rust program on Google Cloud Run. It starts when a request arrives and stops when nobody uses it, so personal use normally stays inside Google Cloud's free tier.
 
-## How it runs on Convex
-
-| Cloudflare original | Convex port |
-| --- | --- |
-| Worker router + OAuth 2.1 server | HTTP action (`convex/http.ts`) |
-| D1 tables (clients, codes, tokens, credentials, diagnoses) | Convex tables (`convex/schema.ts`, `convex/db.ts`) |
-| One Durable Object per account (serialized ops, SQLite graph) | One account row (lease lock, version, cursor) + the task graph as chunked JSON rows, guarded by a version compare-and-swap (`convex/db.ts`) |
-| Things sync / tools | Same code in `src/`, driven by `convex/engine.ts` straight from the HTTP action in the default Convex runtime (no cold starts). Only an account's first full download runs in a Node action (`convex/account.ts`) for the extra memory. |
-
-How a tool call runs:
-
-- **One query** loads the encrypted credential, the account state and (for read-only tools) the snapshot.
-- **Read-only tools run lock-free and in parallel.** They sync with Things Cloud only if the last sync is older than 2 s, and persist what they learned only if nobody changed the account meanwhile and no write holds the lock.
-- **Writes take the account lock**, so they run one at a time as on a Durable Object, and persist with a compare-and-swap. This preserves the upstream fail-closed sync guarantees (see `AGENTS.md`).
-- Nothing is written when nothing changed.
-
-Measured on a real account (≈620 KB graph), server-side:
-
-| Call | Time |
-| --- | --- |
-| Read, sequential | ~0.15–0.19 s (≈30 ms inside the 2 s sync window) |
-| Five parallel reads, cold | 0.16–0.58 s |
-| Write (sync + commit + persist) | ~0.4–0.5 s |
-
-Changes to upstream `src/`, both for latency: the request rate limiter is a token bucket (burst 2, one per second) instead of a fixed one-second gap, and a write skips its pre-write sync when the session synced within the last 2 s (a stale cursor still gets a 409 OutdatedAncestor, which resyncs and resends).
+The Things Cloud protocol, the safety rules and the 23 tools come from [wbopan/things-cloud-mcp](https://github.com/wbopan/things-cloud-mcp) (MIT). Earlier versions of this repository ran the TypeScript code on Convex; it is in the git history.
 
 ## Deploy your own
 
+You need a Google Cloud project with billing enabled and the [gcloud CLI](https://cloud.google.com/sdk/docs/install), signed in.
+
 ```bash
-npm install
-npx convex deploy                                    # creates/uses your Convex project
-npx convex env set --prod JWT_SECRET "$(openssl rand -base64 48)"
-npx convex env set --prod CREDENTIALS_KEY "$(openssl rand 32 | base64 | tr '+/' '-_' | tr -d '=\n')"
+PROJECT=my-gcp-project ./deploy.sh
 ```
 
-Your MCP URL is `https://<your-deployment>.convex.site/mcp`.
+The script turns on the APIs it needs and creates a storage bucket, a service account that can reach only that bucket, two random secrets, and the Cloud Run service. It ends by printing your MCP URL. Run it again to ship a new version.
 
 ## Connect a client
 
 - **Claude.ai / Claude desktop:** Settings → Connectors → Add custom connector → paste the MCP URL. Sign in with your Things Cloud email and password on the page that opens.
-- **Claude Code:** `claude mcp add --transport http things https://<your-deployment>.convex.site/mcp`, then `/mcp` to sign in.
+- **Claude Code:** `claude mcp add --transport http things <MCP URL>`, then `/mcp` to sign in.
 - **Other MCP clients:** use the URL with OAuth, or send `Authorization: Basic base64(email:password)`.
+
+All MCP protocol versions from 2024-11-05 to 2026-07-28 work, over Streamable HTTP with JSON answers.
+
+## How it works
+
+- **Things Cloud is the source of truth.** The server keeps your task graph in memory and, before answering, fetches only what changed since the last call (at most once every 2 seconds).
+- **After a restart** it loads the graph from Cloud Storage and catches up from there. The stored copy is saved now and then, not after every change: an older one only means a slightly longer catch-up.
+- **Writes run one at a time per account.** An uncertain write is checked against Things Cloud's history and never sent twice.
+- **One instance, scale to zero:** 1 vCPU, 256 MiB, billed only while it answers requests.
 
 ## Caveats
 
-This writes through a reverse-engineered, unofficial Things Cloud protocol. Keep a Things backup. Your Things password is stored AES-GCM encrypted in your own Convex deployment; refresh tokens are stored only as hashes.
+This writes through a reverse-engineered, unofficial Things Cloud protocol. Keep a Things backup.
+
+The server needs your Things password to talk to Things Cloud. The password and the task graph are stored in your own bucket, encrypted with AES-256-GCM. Access and refresh tokens are never stored in readable form.
 
 ## Development
 
 ```bash
-npm run dev     # convex dev against your dev deployment
-npm run check   # typecheck + upstream session tests + end-to-end Convex tests, all against a fake Things Cloud
+cargo test                        # unit tests, recorded answers, end-to-end tests with fake clouds
+cargo clippy --all-targets
+```
+
+To run it locally, with nothing kept after it stops:
+
+```bash
+PORT=8080 PUBLIC_URL=http://localhost:8080 STORAGE=memory JWT_SECRET=$(openssl rand -hex 32) \
+  CREDENTIALS_KEY=$(openssl rand 32 | base64 | tr '+/' '-_' | tr -d '=') cargo run
 ```

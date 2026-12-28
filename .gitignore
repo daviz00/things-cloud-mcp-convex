@@ -1,4 +1,6 @@
+target/
+.env
+.env.local
+# Left over from the earlier TypeScript version.
 node_modules/
 .test/
-.env.local
-.env
