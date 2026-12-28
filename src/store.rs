@@ -8,7 +8,6 @@
 //! | `refresh/<sha256>`             | a refresh token, valid for 30 days             |
 //! | `credentials/<sha256 email>`   | the Things Cloud password for an account       |
 //! | `accounts/<sha256 email>`      | the task graph at some history cursor          |
-//! | `diagnoses/<uuid>`             | a shared diagnosis report, kept 7 days         |
 
 use crate::crypto::Keys;
 use parking_lot::Mutex;

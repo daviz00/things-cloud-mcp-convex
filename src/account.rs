@@ -174,7 +174,7 @@ impl Accounts {
         let login = |e: String| format!("login: {e}");
         let client = Arc::new(self.client(email, password));
         let key = client.verify().await.map_err(|e| login(e.to_string()))?.history_key;
-        client.history(&key).await.map_err(|e| login(format!("get authoritative history {key}: {e}")))?;
+        client.history(&key).await.map_err(|e| login(format!("get authoritative history: {e}")))?;
         match &mut s.bound {
             Some(b) if b.cursor.id == key => {
                 b.cred = cred;

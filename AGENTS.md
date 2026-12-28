@@ -26,7 +26,7 @@ CI runs the first three on every pull request. Deploying is manual.
 
 ## State
 
-- Objects are listed at the top of `src/store.rs`. Each is AES-256-GCM sealed with its own name as associated data, and names hold only hashes. Lifecycle rules in `deploy.sh` delete expired codes, refresh tokens and reports.
+- Objects are listed at the top of `src/store.rs`. Each is AES-256-GCM sealed with its own name as associated data, and names hold only hashes. Lifecycle rules in `deploy.sh` delete expired codes and refresh tokens.
 - One-time use (authorization codes, refresh tokens) relies on Cloud Storage generation preconditions.
 - `accounts/*` is a cache. Losing one costs a full download of the history. Changing `State` or its fields incompatibly needs a new `SNAPSHOT_VERSION`.
 - Secrets: `JWT_SECRET` and `CREDENTIALS_KEY` (base64url, 32 bytes). Rotating either signs everyone out.
@@ -59,6 +59,8 @@ Writes:
 - A tool call runs to its end even if the client disconnects.
 
 Never log credentials, bearer tokens, keys, emails or Things response bodies.
+
+A Things Cloud history key works like a password: with it alone, anyone can read and write the account. Never return a whole one from a tool, put it in an error message or store it unsealed.
 
 ## Testing against production
 

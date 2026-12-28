@@ -677,9 +677,6 @@
               },
               "type": "array"
             },
-            "shareUrl": {
-              "type": "string"
-            },
             "steps": {
               "type": "array"
             },
