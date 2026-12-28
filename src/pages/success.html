@@ -1,6 +1,9 @@
-// Sign-in and success pages for the OAuth flow (unchanged from the Go server).
-
-const CSS = `*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+<!DOCTYPE html><html><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Authorized - Things Cloud MCP</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 
 :root{
   --blue:#1A7CF9;
@@ -397,151 +400,7 @@ footer a:hover{text-decoration:underline}
   .hero p{font-size:16px}
   .section-title{font-size:22px}
 }
-`;
 
-export const LOGIN_PAGE = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Sign In - Things Cloud MCP</title>
-<style>
-${CSS}
-.auth-container{
-  min-height:100vh;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  padding:24px;
-}
-.auth-card{
-  width:100%;
-  max-width:380px;
-  background:var(--surface);
-  border:1px solid var(--divider);
-  border-radius:var(--radius);
-  padding:40px 32px;
-  box-shadow:0 2px 12px rgba(0,0,0,0.06);
-}
-@media(prefers-color-scheme:dark){
-  .auth-card{
-    box-shadow:0 2px 12px rgba(0,0,0,0.2);
-  }
-}
-.auth-icon{
-  display:flex;
-  justify-content:center;
-  margin-bottom:24px;
-}
-.auth-icon svg{width:48px;height:48px}
-.auth-title{
-  font-size:20px;
-  font-weight:700;
-  text-align:center;
-  letter-spacing:-0.3px;
-  margin-bottom:6px;
-}
-.auth-subtitle{
-  font-size:14px;
-  color:var(--text-secondary);
-  text-align:center;
-  margin-bottom:28px;
-}
-.auth-error{
-  background:#FFF2F2;
-  color:#D70015;
-  border:1px solid #FFD6D6;
-  border-radius:var(--radius-sm);
-  padding:10px 14px;
-  font-size:13px;
-  margin-bottom:20px;
-  line-height:1.45;
-}
-@media(prefers-color-scheme:dark){
-  .auth-error{
-    background:#3A1C1C;
-    color:#FF6B6B;
-    border-color:#5A2C2C;
-  }
-}
-.auth-field{
-  margin-bottom:16px;
-}
-.auth-field label{
-  display:block;
-  font-size:13px;
-  font-weight:600;
-  margin-bottom:6px;
-  color:var(--text);
-}
-.auth-field input{
-  width:100%;
-  padding:10px 14px;
-  font-size:15px;
-  border:1px solid var(--divider);
-  border-radius:var(--radius-sm);
-  background:var(--bg);
-  color:var(--text);
-  font-family:inherit;
-  outline:none;
-  transition:border-color 0.15s;
-  box-sizing:border-box;
-}
-.auth-field input:focus{
-  border-color:var(--blue);
-}
-.auth-btn{
-  width:100%;
-  padding:12px;
-  font-size:15px;
-  font-weight:600;
-  color:#fff;
-  background:var(--blue);
-  border:none;
-  border-radius:var(--radius-sm);
-  cursor:pointer;
-  font-family:inherit;
-  transition:background 0.15s;
-  margin-top:8px;
-}
-.auth-btn:hover{
-  background:var(--blue-hover);
-}
-</style>
-</head>
-<body>
-<div class="auth-container">
-  <div class="auth-card">
-    <div class="auth-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="48" height="48" fill="none">
-  <path d="M50 46a11 11 0 0 0 0-22 11 11 0 0 0-1-.04 15 15 0 0 0-29-2A13 13 0 0 0 14 46h36z" fill="#1A7CF9"/>
-  <polyline points="24,34 30,40 42,28" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-</svg></div>
-    <div class="auth-title">Sign in with Things Cloud</div>
-    <div class="auth-subtitle">{{subtitle}}</div>
-    {{error}}
-    <form method="POST" action="/authorize?{{query}}">
-      <div class="auth-field">
-        <label for="email">Email</label>
-        <input type="email" id="email" name="email" required autocomplete="email" autofocus>
-      </div>
-      <div class="auth-field">
-        <label for="password">Password</label>
-        <input type="password" id="password" name="password" required autocomplete="current-password">
-      </div>
-      <button type="submit" class="auth-btn">Authorize</button>
-    </form>
-    <p style="margin-top:20px;font-size:11px;color:var(--text-secondary);text-align:center;line-height:1.5">Not affiliated with Cultured Code. Built through reverse engineering with <a href="https://github.com/arthursoares/things-cloud-sdk" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">Things Cloud SDK</a>.</p>
-  </div>
-</div>
-</body>
-</html>`;
-
-export const SUCCESS_PAGE = `<!DOCTYPE html><html><head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Authorized - Things Cloud MCP</title>
-<style>
-${CSS}
 .auth-container{
   min-height:100vh;
   display:flex;
@@ -600,4 +459,4 @@ ${CSS}
   </div>
 </div>
 <script>setTimeout(function(){window.location.href="{{redirect_url}}"},1500);</script>
-</body></html>`;
+</body></html>

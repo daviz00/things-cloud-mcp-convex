@@ -1,0 +1,40 @@
+[package]
+name = "things-cloud-mcp"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+description = "Things 3 MCP server (via Things Cloud), built for Cloud Run"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "things-cloud-mcp"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+base64 = "0.23.1"
+compact_str = { version = "0.10.0", features = ["serde"] }
+flate2 = "1.2.0"
+hashbrown = "0.17.2"
+mimalloc = "3.7.3"
+parking_lot = "0.13.0"
+percent-encoding = "2.3.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "gzip"] }
+ring = "0.17.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip"] }
+url = "2.5.9"
+webpki-roots = "1.0.12"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

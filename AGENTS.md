@@ -1,39 +1,42 @@
 # AGENTS.md
 
-> **Convex port.** This repo runs the upstream server on Convex instead of Cloudflare. Hosting layer: `convex/http.ts` (router, OAuth, MCP endpoint), `convex/engine.ts` (runs `src/session.ts` per call: lock-free reads with CAS persist, locked writes), `convex/db.ts` (tables, per-account lease lock, chunked snapshot, CAS), `convex/account.ts` (Node action for an account's first full download only). Keep the safety invariants below: writes stay serialized by the account lock, every persist is a version compare-and-swap that keeps cursor and graph together, and reads never persist while a write holds the lock. `src/` is upstream plus two commented latency changes (token-bucket rate limiter, skipping the pre-write sync inside the debounce window). Tests: `npm run check` (upstream `test/*.test.ts` + `test/engine.spec.ts` via convex-test). Deploy with `npx convex deploy`; secrets are Convex env vars `JWT_SECRET` and `CREDENTIALS_KEY`; `THINGS_ENDPOINT` is for tests only.
-
-Things Cloud MCP: a remote, multi-user MCP server for Things 3, running as one Cloudflare Worker at https://thingscloudmcp.com. Source of truth is `apps/things-mcp` in the owner's infra monorepo; github.com/wbopan/things-cloud-mcp is its public mirror (copy changes over, then handle issues and PRs there).
+Things Cloud MCP: a remote, multi-user MCP server for Things 3. One Rust binary on Google Cloud Run, with one Cloud Storage bucket as its only store.
 
 ## Build, test, deploy
 
 ```bash
-npm install
-npm run check    # tsc + node tests against a fake Things Cloud
-npm run dev      # wrangler dev; needs .dev.vars with JWT_SECRET and CREDENTIALS_KEY
-npm run deploy   # applies D1 migrations, then wrangler deploy
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+PROJECT=<gcp project> ./deploy.sh
 ```
 
-Deploying needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the environment (where the owner keeps them is in the infra repo's notes).
+CI runs the first three on every pull request. Deploying is manual.
 
 ## Layout
 
-- `src/index.ts`: Worker router, OAuth 2.1 server (D1), stateless MCP endpoint (JSON-RPC over POST /mcp, JSON responses), the `Account` Durable Object and its SQLite store.
-- `src/session.ts`: one account's sync / validate / write lifecycle.
-- `src/things.ts`: Things Cloud client, wire decoding, the in-memory task graph (`State`), date and recurrence helpers.
-- `src/tools.ts`: the 23 tool handlers; `src/tools.json`: their definitions as served by tools/list (names, descriptions, input and output schemas, annotations).
-- `src/diagnose.ts`: `things_diagnose`.
-- `src/pages.ts`: the OAuth sign-in and success pages. `public/`: landing, docs and how-it-works pages, served as static assets before the Worker runs.
-- `migrations/`: D1 schema.
+- `src/things.rs`: Things Cloud client, wire decoding and validation, the in-memory task graph (`State`), recurrence.
+- `src/account.rs`: one account's sync / validate / write lifecycle and when its graph is saved.
+- `src/tools.rs`: the tool handlers; `src/tools.json`: their definitions as served by tools/list. A read handler returns JSON text, a write handler returns the events to commit.
+- `src/diagnose.rs`: `things_diagnose`.
+- `src/mcp.rs`: the MCP endpoint, for both protocol styles (up to 2025-11-25 with `initialize`, and the stateless 2026-07-28).
+- `src/oauth.rs`: the OAuth 2.1 server and the sign-in page (`src/pages/`).
+- `src/http.rs`: routes, CORS, the outgoing HTTP client. `src/store.rs`: Cloud Storage. `src/crypto.rs`: encryption, tokens, digests. `src/util.rs`: calendar, JavaScript-style numbers, ordered map.
+- `src/golden.rs` with `tests/golden.jsonl`: answers recorded from the TypeScript version (last at commit 36271bb), replayed byte for byte. `tests/e2e/`: the real server between a fake Things Cloud and a fake Cloud Storage.
 
 ## State
 
-- D1 `things-mcp`: `clients` (dynamic registration), `auth_codes`, `refresh_tokens` (stored as `sha256:<hex>`), `credentials` (email to AES-GCM encrypted Things password), `diagnoses` (shared reports, 7 days).
-- One `Account` Durable Object per Things account, keyed by the lowercased email. Its SQLite holds the history cursor plus the credential digest (`meta`) and every task, area, tag and checklist item as JSON (`ent`). After an eviction the graph is reloaded from SQLite and only the delta since the cursor is fetched.
-- Secrets: `JWT_SECRET` (HS256 key, raw string bytes) and `CREDENTIALS_KEY` (base64url 32-byte AES key). Encrypted passwords use prefix `enc:v1:`, AAD `things-cloud-mcp/oauth-password/v1`, payload nonce||ciphertext. Rotating either secret signs everyone out.
+- Objects are listed at the top of `src/store.rs`. Each is AES-256-GCM sealed with its own name as associated data, and names hold only hashes. Lifecycle rules in `deploy.sh` delete expired codes, refresh tokens and reports.
+- One-time use (authorization codes, refresh tokens) relies on Cloud Storage generation preconditions.
+- `accounts/*` is a cache. Losing one costs a full download of the history. Changing `State` or its fields incompatibly needs a new `SNAPSHOT_VERSION`.
+- Secrets: `JWT_SECRET` and `CREDENTIALS_KEY` (base64url, 32 bytes). Rotating either signs everyone out.
+- `THINGS_ENDPOINT`, `GCS_ENDPOINT`, `METADATA_ENDPOINT` and `STORAGE=memory` are for tests and local runs.
+
+The service runs with at most one instance. During a deployment two can overlap: Things Cloud then rejects a stale write with 409, and the saved graphs are both valid.
 
 ## Safety invariants
 
-Every operation for one account runs alone (`Session.serialize`): history cursors and the task graph advance atomically. Do not break this up.
+Syncs and writes for one account run alone (the lock in `Account`), and the cursor and task graph advance together. Reads work on an immutable copy taken under that lock. Do not break this up.
 
 Synchronization is fail-closed:
 
@@ -53,13 +56,10 @@ Writes:
 - After a confirmed commit, apply the exact events locally.
 - Recurring creation is one commit with the template and its visible instance; templates stay hidden from read tools.
 - Permanent area, tag and checklist deletion needs `confirm=true`; stopping recurrence needs `confirm_destructive=true`.
+- A tool call runs to its end even if the client disconnects.
 
-Never log credentials, bearer tokens, keys or Things response bodies.
-
-## Tools
-
-23 tools. A change to a tool updates `src/tools.json`, the handler in `src/tools.ts`, `public/docs.html` and `public/index.html` together. Every tool returns `structuredContent` as `{ "data": ... }` plus a JSON text copy; errors are `isError` results with a message.
+Never log credentials, bearer tokens, keys, emails or Things response bodies.
 
 ## Testing against production
 
-Do not use the deployed MCP tools to test uncommitted code; use `npm run check` or `wrangler dev`. Production checks are read-only unless a write to a disposable account is explicitly authorized.
+Do not use the deployed MCP tools to test uncommitted code; use `cargo test` or a local run. Production checks are read-only unless a write to a disposable account is explicitly authorized.
