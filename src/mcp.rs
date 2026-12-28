@@ -6,17 +6,15 @@
 //! the place of the handshake.
 
 use crate::account::{self, Accounts, ToolResult};
-use crate::crypto::random;
 use crate::http::json_response;
 use crate::oauth::{AuthError, OAuth, SCOPE, auth_param, parse_basic};
 use crate::store::Store;
 use crate::tools::{self, Args, DEFINITIONS, Tool};
-use crate::util::now_sec;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use base64::Engine;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::sync::{Arc, LazyLock};
@@ -26,7 +24,6 @@ const LEGACY: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25
 const DEFAULT_LEGACY: &str = "2025-06-18";
 const MODERN: &str = "2026-07-28";
 const MAX_BATCH: usize = 50;
-const DIAGNOSIS_TTL: i64 = 7 * 86_400;
 
 const INSTRUCTIONS: &str = "Things Cloud MCP server for managing Things 3 tasks, projects, areas, and tags. \
 Use things_find_tasks with filters (area, project, status, tag) to find tasks, and things_overview for a quick summary. \
@@ -70,12 +67,6 @@ struct Message<'a> {
     method: Value,
     #[serde(default)]
     params: Value,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Diagnosis {
-    created: i64,
-    report: String,
 }
 
 /// One JSON-RPC answer. None means the message was a notification.
@@ -208,36 +199,13 @@ impl Mcp {
 
     async fn call(&self, name: &str, tool: Tool, args: Args, email: &str, password: &str) -> ToolResult {
         let started = Instant::now();
-        let mut result = account::run(self.accounts.clone(), email.to_owned(), password.to_owned(), tool, args).await;
+        let result = account::run(self.accounts.clone(), email.to_owned(), password.to_owned(), tool, args).await;
         if result.as_ref().is_err_and(|e| e.starts_with("login:")) {
             self.oauth.forget_credential(email);
-        }
-        if let (Tool::Diagnose, Ok(report)) = (tool, &result) {
-            result = Ok(self.share(report).await);
         }
         let outcome = if result.is_ok() { "ok" } else { "error" };
         println!("perf {name} {outcome} bytes={} total={}ms", result.as_ref().map_or(0, String::len), started.elapsed().as_millis());
         result
-    }
-
-    /// Stores a diagnosis for a week and adds its link.
-    async fn share(&self, report: &str) -> String {
-        let id = uuid_v4();
-        let saved = self.store.put_json(&format!("diagnoses/{id}"), &Diagnosis { created: now_sec(), report: report.into() }, None).await;
-        match (saved, report.strip_suffix('}')) {
-            (Ok(_), Some(open)) => format!(r#"{open},"shareUrl":{}}}"#, json!(format!("{}/d/{id}", self.base))),
-            _ => report.to_owned(),
-        }
-    }
-
-    pub async fn shared_diagnosis(&self, id: &str) -> Option<String> {
-        let dashes = [8, 13, 18, 23];
-        let valid = id.len() == 36 && id.bytes().enumerate().all(|(i, b)| if dashes.contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() });
-        if !valid {
-            return None;
-        }
-        let found = self.store.get_json::<Diagnosis>(&format!("diagnoses/{}", id.to_lowercase())).await;
-        found.ok().flatten().map(|(d, _)| d).filter(|d| now_sec() - d.created <= DIAGNOSIS_TTL).map(|d| d.report)
     }
 }
 
@@ -250,14 +218,6 @@ fn respond(answer: Answer) -> Response {
             r
         }
     }
-}
-
-fn uuid_v4() -> String {
-    let mut b: [u8; 16] = random();
-    b[6] = b[6] & 0x0f | 0x40;
-    b[8] = b[8] & 0x3f | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 fn tool_result(r: &ToolResult, modern: bool) -> String {

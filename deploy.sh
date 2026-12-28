@@ -35,8 +35,7 @@ if ! exists gcloud storage buckets describe "gs://$BUCKET"; then
   cat >"$rules" <<'JSON'
 {"rule": [
   {"action": {"type": "Delete"}, "condition": {"age": 1, "matchesPrefix": ["codes/"]}},
-  {"action": {"type": "Delete"}, "condition": {"age": 31, "matchesPrefix": ["refresh/"]}},
-  {"action": {"type": "Delete"}, "condition": {"age": 8, "matchesPrefix": ["diagnoses/"]}}
+  {"action": {"type": "Delete"}, "condition": {"age": 31, "matchesPrefix": ["refresh/"]}}
 ]}
 JSON
   gcloud storage buckets update "gs://$BUCKET" --lifecycle-file="$rules"

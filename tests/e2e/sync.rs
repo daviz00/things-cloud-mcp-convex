@@ -235,20 +235,17 @@ async fn storage_trouble_and_damaged_objects() {
 }
 
 #[tokio::test]
-async fn diagnose_reports_every_step_and_is_shared() {
-    let (things, _gcs, server) = setup().await;
+async fn diagnose_reports_every_step_and_stays_private() {
+    let (things, gcs, server) = setup().await;
     let r = server.call("things_diagnose", json!({})).await.unwrap();
     let steps = r["steps"].as_array().unwrap();
     assert_eq!(steps.iter().map(|s| s["status"].as_str().unwrap()).collect::<Vec<_>>(), ["pass"; 7], "{r}");
     assert_eq!(steps[3]["details"]["totalItemsFetched"], 3);
     assert_eq!(steps[4]["details"], json!({ "tasks": 1, "areas": 1, "tags": 0, "checklistItems": 0 }));
-    let url = r["shareUrl"].as_str().unwrap();
-    let shared = server.http.get(url).send().await.unwrap();
-    assert_eq!(shared.status(), 200);
-    let shared: Value = serde_json::from_slice(&shared.bytes().await.unwrap()).unwrap();
-    assert_eq!(shared["steps"], r["steps"]);
-    let other = url.replace(&url[url.len() - 4..], "0000");
-    assert_eq!(server.http.get(other).send().await.unwrap().status(), 404);
+    // The history key opens the account without a password, so it is only hinted at.
+    assert_eq!(steps[0]["details"]["historyKey"], "test-his…");
+    assert!(!r.to_string().contains("test-history"), "{r}");
+    assert!(r.get("shareUrl").is_none() && gcs.names("diagnoses/").is_empty());
 
     things.push("X", 0, "Mystery9", json!({}));
     let r = server.call("things_diagnose", json!({})).await.unwrap();

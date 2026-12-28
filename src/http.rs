@@ -172,12 +172,6 @@ async fn route(app: &App, path: &str, req: Request) -> Response {
             app.oauth.authorize(&app.accounts, &method, parts.uri.query().unwrap_or(""), &body).await
         }
         "/authorize" => method_not_allowed(),
-        _ => match path.strip_prefix("/d/") {
-            Some(id) if method == Method::GET => match app.mcp.shared_diagnosis(id).await {
-                Some(report) => response(StatusCode::OK, "application/json; charset=utf-8", report),
-                None => not_found(),
-            },
-            _ => not_found(),
-        },
+        _ => not_found(),
     }
 }

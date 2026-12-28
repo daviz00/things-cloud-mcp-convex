@@ -26,6 +26,12 @@ pub fn mask_email(email: &str) -> String {
     }
 }
 
+/// A recognizable part of a history key. Things Cloud asks for no password with
+/// a history key, so a whole one never goes into a report.
+fn short(key: &str) -> String {
+    format!("{}…", key.chars().take(8).collect::<String>())
+}
+
 struct Step {
     n: usize,
     description: &'static str,
@@ -151,9 +157,10 @@ pub async fn walk(email: &str, client: &ThingsClient) -> Report {
         }
     };
     let own_id = verified.history_key;
-    s.details = json!({ "accountStatus": verified.status, "historyKey": own_id, "email": mask_email(&verified.email) });
+    let own_short = short(&own_id);
+    s.details = json!({ "accountStatus": verified.status, "historyKey": own_short, "email": mask_email(&verified.email) });
     s.log.push(format!("Account status: {}", verified.status));
-    s.log.push(format!("History key from /verify: {own_id}"));
+    s.log.push(format!("History key from /verify: {own_short}"));
     r.steps.push(s);
 
     // Step 2
@@ -163,7 +170,7 @@ pub async fn walk(email: &str, client: &ThingsClient) -> Report {
         Ok(h) => h,
         Err(e) => {
             s.end(t);
-            let e = format!("bestHistory failed: fetch authoritative history {own_id}: {e}");
+            let e = format!("bestHistory failed: fetch authoritative history {own_short}: {e}");
             return r.fail(s, &e, json!({ "error": e }), e.clone());
         }
     };
@@ -182,18 +189,19 @@ pub async fn walk(email: &str, client: &ThingsClient) -> Report {
     let mut all = Vec::new();
     let mut own_found = false;
     for id in &keys {
+        let id_short = short(id);
         let mut full = match client.history(id).await {
             Ok(h) => h,
             Err(e) => {
-                s.log.push(format!("History {id}: failed to fetch metadata: {e}"));
+                s.log.push(format!("History {id_short}: failed to fetch metadata: {e}"));
                 continue;
             }
         };
         let index = full.latest_server_index;
         let own = *id == own_id;
         own_found |= own;
-        let mut info = json!({ "id": id, "latestServerIndex": index, "isOwnHistory": own, "selected": own });
-        let mut line = format!("History {id}: serverIndex={index}, isOwnHistory={own}, selected={own}");
+        let mut info = json!({ "id": id_short, "latestServerIndex": index, "isOwnHistory": own, "selected": own });
+        let mut line = format!("History {id_short}: serverIndex={index}, isOwnHistory={own}, selected={own}");
         if index > 0 {
             match client.items(&mut full, (index - 5).max(0)).await {
                 Ok((items, _)) => {
@@ -203,21 +211,21 @@ pub async fn walk(email: &str, client: &ThingsClient) -> Report {
                         info["newestItemDate"] = newest.as_str().into();
                     }
                 }
-                Err(e) => s.log.push(format!("History {id}: failed to peek items: {e}")),
+                Err(e) => s.log.push(format!("History {id_short}: failed to peek items: {e}")),
             }
         }
         all.push(info);
         s.log.push(line);
     }
     if !keys.is_empty() && !own_found {
-        r.warn(&mut s, format!("Account history key ({own_id}) not found in own-history-keys list"));
+        r.warn(&mut s, format!("Account history key ({own_short}) not found in own-history-keys list"));
     }
     s.end(t);
     s.details = json!({
-        "historyCount": keys.len(), "selectedHistory": own_id, "selectedServerIndexMeta": history.latest_server_index, "ownHistoryKey": own_id,
+        "historyCount": keys.len(), "selectedHistory": own_short, "selectedServerIndexMeta": history.latest_server_index, "ownHistoryKey": own_short,
         "selectedIsSameAsOwn": true, "allHistories": or_null(all),
     });
-    s.log.push(format!("Selected history: {own_id} (serverIndex={})", history.latest_server_index));
+    s.log.push(format!("Selected history: {own_short} (serverIndex={})", history.latest_server_index));
     r.steps.push(s);
 
     // Step 3: read the head index again.
