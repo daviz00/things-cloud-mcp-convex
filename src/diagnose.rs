@@ -278,8 +278,9 @@ pub async fn walk(email: &str, client: &ThingsClient) -> Report {
     }
     s.end(t);
     s.log.push(format!("Total items fetched: {total} across {} pages", pages.len()));
-    let mut names: Vec<String> = kinds.iter().map(|(k, n)| format!("{k}:{n}")).collect();
-    names.sort();
+    let mut names: Vec<_> = kinds.iter().collect();
+    names.sort_by_key(|(k, _)| k.to_string());
+    let names: Vec<String> = names.into_iter().map(|(k, n)| format!("{k}:{n}")).collect();
     s.log.push(format!("Item types: map[{}]", names.join(" ")));
     for i in &tail {
         let text = |k: &str, label: &str| i.get(k).and_then(Value::as_str).map_or(String::new(), |v| format!(" {label}={v}"));
